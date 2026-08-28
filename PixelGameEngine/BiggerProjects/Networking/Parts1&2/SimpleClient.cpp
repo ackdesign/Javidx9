@@ -55,6 +55,8 @@
 */
 
 #include <iostream>
+#include <thread>
+#include <chrono>
 #include <olc_net.h>
 
 enum class CustomMsgTypes : uint32_t
@@ -99,6 +101,8 @@ int main()
 	bool key[3] = { false, false, false };
 	bool old_key[3] = { false, false, false };
 
+	auto tpLastPing = std::chrono::steady_clock::now();
+
 	bool bQuit = false;
 	while (!bQuit)
 	{
@@ -117,6 +121,14 @@ int main()
 
 		if (c.IsConnected())
 		{
+			// Application-level heartbeat: NAT boxes often ignore TCP keepalive.
+			auto tpNow = std::chrono::steady_clock::now();
+			if (tpNow - tpLastPing > std::chrono::seconds(15))
+			{
+				c.PingServer();
+				tpLastPing = tpNow;
+			}
+
 			if (!c.Incoming().empty())
 			{
 
@@ -156,8 +168,13 @@ int main()
 		}
 		else
 		{
-			std::cout << "Server Down\n";
-			bQuit = true;
+			std::cout << "Server Down - reconnecting...\n";
+			std::this_thread::sleep_for(std::chrono::seconds(2));
+			if (c.Reconnect())
+			{
+				tpLastPing = std::chrono::steady_clock::now();
+				std::cout << "Reconnect issued\n";
+			}
 		}
 
 	}

@@ -104,6 +104,7 @@ namespace olc
 					if (m_socket.is_open())
 					{
 						id = uid;
+						EnableTcpKeepAlive(m_socket);
 						ReadHeader();
 					}
 				}
@@ -120,6 +121,7 @@ namespace olc
 						{
 							if (!ec)
 							{
+								EnableTcpKeepAlive(m_socket);
 								ReadHeader();
 							}
 						});

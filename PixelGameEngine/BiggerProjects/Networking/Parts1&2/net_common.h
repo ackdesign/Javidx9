@@ -76,3 +76,53 @@
 #include <asio/ts/buffer.hpp>
 #include <asio/ts/internet.hpp>
 
+#ifdef _WIN32
+#include <mstcpip.h>
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
+namespace olc
+{
+	namespace net
+	{
+		// Keep idle TCP sessions alive so NAT/firewalls do not silently drop them.
+		// Probes start after 15s of silence, then every 5s, and give up after 4 misses.
+		inline void EnableTcpKeepAlive(asio::ip::tcp::socket& socket)
+		{
+			if (!socket.is_open())
+				return;
+
+			asio::error_code ec;
+			socket.set_option(asio::socket_base::keep_alive(true), ec);
+			socket.set_option(asio::ip::tcp::no_delay(true), ec);
+
+			constexpr int nIdleSec = 15;
+			constexpr int nIntervalSec = 5;
+			constexpr int nProbeCount = 4;
+
+#if defined(_WIN32)
+			tcp_keepalive ka{};
+			ka.onoff = 1;
+			ka.keepalivetime = nIdleSec * 1000;
+			ka.keepaliveinterval = nIntervalSec * 1000;
+			DWORD bytesReturned = 0;
+			WSAIoctl(socket.native_handle(), SIO_KEEPALIVE_VALS, &ka, sizeof(ka),
+				nullptr, 0, &bytesReturned, nullptr, nullptr);
+#elif defined(__APPLE__)
+			const int fd = socket.native_handle();
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &nIdleSec, sizeof(nIdleSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &nIntervalSec, sizeof(nIntervalSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &nProbeCount, sizeof(nProbeCount));
+#else
+			const int fd = socket.native_handle();
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &nIdleSec, sizeof(nIdleSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &nIntervalSec, sizeof(nIntervalSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &nProbeCount, sizeof(nProbeCount));
+#endif
+		}
+	}
+}
+

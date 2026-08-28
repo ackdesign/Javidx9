@@ -100,6 +100,12 @@ protected:
 			break;
 		}
 
+		case GameMsg::Server_GetPing:
+		{
+			client->Send(msg);
+			break;
+		}
+
 		case GameMsg::Game_UpdatePlayer:
 		{
 			// Simply bounce update to everyone except incoming client

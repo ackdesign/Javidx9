@@ -56,6 +56,9 @@
 
 #pragma once
 #include "net_common.h"
+#include "net_connection.h"
+
+#include <string>
 
 namespace olc
 {
@@ -78,27 +81,20 @@ namespace olc
 			// Connect to server with hostname/ip-address and port
 			bool Connect(const std::string& host, const uint16_t port)
 			{
-				try
-				{
-					// Resolve hostname/ip-address into tangiable physical address
-					asio::ip::tcp::resolver resolver(m_context);
-					asio::ip::tcp::resolver::results_type endpoints = resolver.resolve(host, std::to_string(port));
+				m_sHost = host;
+				m_nPort = port;
+				return ConnectInternal();
+			}
 
-					// Create connection
-					m_connection = std::make_unique<connection<T>>(connection<T>::owner::client, m_context, asio::ip::tcp::socket(m_context), m_qMessagesIn);
-					
-					// Tell the connection object to connect to server
-					m_connection->ConnectToServer(endpoints);
-
-					// Start Context Thread
-					thrContext = std::thread([this]() { m_context.run(); });
-				}
-				catch (std::exception& e)
-				{
-					std::cerr << "Client Exception: " << e.what() << "\n";
+			// Tear down the current socket and connect again using the last host/port.
+			// Required after NAT/firewall idle drops; asio contexts must be restarted.
+			bool Reconnect()
+			{
+				if (m_sHost.empty())
 					return false;
-				}
-				return true;
+
+				Disconnect();
+				return ConnectInternal();
 			}
 
 			// Disconnect from server
@@ -118,7 +114,7 @@ namespace olc
 					thrContext.join();
 
 				// Destroy the connection object
-				m_connection.release();
+				m_connection.reset();
 			}
 
 			// Check if client is actually connected to a server
@@ -153,6 +149,43 @@ namespace olc
 			std::unique_ptr<connection<T>> m_connection;
 			
 		private:
+			bool ConnectInternal()
+			{
+				try
+				{
+					if (thrContext.joinable())
+					{
+						m_context.stop();
+						thrContext.join();
+					}
+
+					m_context.restart();
+					m_qMessagesIn.clear();
+
+					// Resolve hostname/ip-address into tangiable physical address
+					asio::ip::tcp::resolver resolver(m_context);
+					asio::ip::tcp::resolver::results_type endpoints = resolver.resolve(m_sHost, std::to_string(m_nPort));
+
+					// Create connection
+					m_connection = std::make_unique<connection<T>>(connection<T>::owner::client, m_context, asio::ip::tcp::socket(m_context), m_qMessagesIn);
+
+					// Tell the connection object to connect to server
+					m_connection->ConnectToServer(endpoints);
+
+					// Start Context Thread
+					thrContext = std::thread([this]() { m_context.run(); });
+				}
+				catch (std::exception& e)
+				{
+					std::cerr << "Client Exception: " << e.what() << "\n";
+					return false;
+				}
+				return true;
+			}
+
+			std::string m_sHost;
+			uint16_t m_nPort = 0;
+
 			// This is the thread safe queue of incoming messages from server
 			tsqueue<owned_message<T>> m_qMessagesIn;
 		};
