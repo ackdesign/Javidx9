@@ -59,6 +59,8 @@ private:
 	sPlayerDescription descPlayer;
 
 	bool bWaitingForConnection = true;
+	float fReconnectTimer = 0.0f;
+	float fPingTimer = 0.0f;
 
 public:
 	bool OnUserCreate() override
@@ -78,6 +80,32 @@ public:
 
 	bool OnUserUpdate(float fElapsedTime) override
 	{
+		if (!IsConnected())
+		{
+			bWaitingForConnection = true;
+			fReconnectTimer += fElapsedTime;
+			if (fReconnectTimer >= 2.0f)
+			{
+				fReconnectTimer = 0.0f;
+				mapObjects.clear();
+				std::cout << "Connection dropped - reconnecting...\n";
+				Reconnect();
+			}
+
+			Clear(olc::DARK_BLUE);
+			DrawString({ 10,10 }, "Reconnecting...", olc::WHITE);
+			return true;
+		}
+
+		fPingTimer += fElapsedTime;
+		if (fPingTimer >= 15.0f)
+		{
+			fPingTimer = 0.0f;
+			olc::net::message<GameMsg> ping;
+			ping.header.id = GameMsg::Server_GetPing;
+			Send(ping);
+		}
+
 		// Check for incoming network messages
 		if (IsConnected())
 		{
@@ -133,6 +161,11 @@ public:
 					sPlayerDescription desc;
 					msg >> desc;
 					mapObjects.insert_or_assign(desc.nUniqueID, desc);
+					break;
+				}
+
+				case(GameMsg::Server_GetPing):
+				{
 					break;
 				}
 

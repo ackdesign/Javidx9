@@ -67,6 +67,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
@@ -80,10 +81,52 @@
 #include <asio/ts/buffer.hpp>
 #include <asio/ts/internet.hpp>
 
+#ifdef _WIN32
+#include <mstcpip.h>
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 namespace olc
 {
 	namespace net
 	{
+		inline void EnableTcpKeepAlive(asio::ip::tcp::socket& socket)
+		{
+			if (!socket.is_open())
+				return;
+
+			asio::error_code ec;
+			socket.set_option(asio::socket_base::keep_alive(true), ec);
+			socket.set_option(asio::ip::tcp::no_delay(true), ec);
+
+			constexpr int nIdleSec = 15;
+			constexpr int nIntervalSec = 5;
+			constexpr int nProbeCount = 4;
+
+#if defined(_WIN32)
+			tcp_keepalive ka{};
+			ka.onoff = 1;
+			ka.keepalivetime = nIdleSec * 1000;
+			ka.keepaliveinterval = nIntervalSec * 1000;
+			DWORD bytesReturned = 0;
+			WSAIoctl(socket.native_handle(), SIO_KEEPALIVE_VALS, &ka, sizeof(ka),
+				nullptr, 0, &bytesReturned, nullptr, nullptr);
+#elif defined(__APPLE__)
+			const int fd = socket.native_handle();
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &nIdleSec, sizeof(nIdleSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &nIntervalSec, sizeof(nIntervalSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &nProbeCount, sizeof(nProbeCount));
+#else
+			const int fd = socket.native_handle();
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &nIdleSec, sizeof(nIdleSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &nIntervalSec, sizeof(nIntervalSec));
+			setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &nProbeCount, sizeof(nProbeCount));
+#endif
+		}
+
 		// Message
 
 		// Message Header is sent at start of all messages. The template allows us
@@ -356,6 +399,8 @@ namespace olc
 					{
 						id = uid;
 
+						EnableTcpKeepAlive(m_socket);
+
 						// Was: ReadHeader();
 
 						// A client has attempted to connect to the server, but we wish
@@ -381,6 +426,8 @@ namespace olc
 						{
 							if (!ec)
 							{
+								EnableTcpKeepAlive(m_socket);
+
 								// Was: ReadHeader();
 
 								// First thing server will do is send packet to be validated
@@ -716,27 +763,18 @@ namespace olc
 			// Connect to server with hostname/ip-address and port
 			bool Connect(const std::string& host, const uint16_t port)
 			{
-				try
-				{
-					// Resolve hostname/ip-address into tangiable physical address
-					asio::ip::tcp::resolver resolver(m_context);
-					asio::ip::tcp::resolver::results_type endpoints = resolver.resolve(host, std::to_string(port));
+				m_sHost = host;
+				m_nPort = port;
+				return ConnectInternal();
+			}
 
-					// Create connection
-					m_connection = std::make_unique<connection<T>>(connection<T>::owner::client, m_context, asio::ip::tcp::socket(m_context), m_qMessagesIn);
-					
-					// Tell the connection object to connect to server
-					m_connection->ConnectToServer(endpoints);
-
-					// Start Context Thread
-					thrContext = std::thread([this]() { m_context.run(); });
-				}
-				catch (std::exception& e)
-				{
-					std::cerr << "Client Exception: " << e.what() << "\n";
+			bool Reconnect()
+			{
+				if (m_sHost.empty())
 					return false;
-				}
-				return true;
+
+				Disconnect();
+				return ConnectInternal();
 			}
 
 			// Disconnect from server
@@ -756,7 +794,7 @@ namespace olc
 					thrContext.join();
 
 				// Destroy the connection object
-				m_connection.release();
+				m_connection.reset();
 			}
 
 			// Check if client is actually connected to a server
@@ -791,6 +829,37 @@ namespace olc
 			std::unique_ptr<connection<T>> m_connection;
 			
 		private:
+			bool ConnectInternal()
+			{
+				try
+				{
+					if (thrContext.joinable())
+					{
+						m_context.stop();
+						thrContext.join();
+					}
+
+					m_context.restart();
+					m_qMessagesIn.clear();
+
+					asio::ip::tcp::resolver resolver(m_context);
+					asio::ip::tcp::resolver::results_type endpoints = resolver.resolve(m_sHost, std::to_string(m_nPort));
+
+					m_connection = std::make_unique<connection<T>>(connection<T>::owner::client, m_context, asio::ip::tcp::socket(m_context), m_qMessagesIn);
+					m_connection->ConnectToServer(endpoints);
+					thrContext = std::thread([this]() { m_context.run(); });
+				}
+				catch (std::exception& e)
+				{
+					std::cerr << "Client Exception: " << e.what() << "\n";
+					return false;
+				}
+				return true;
+			}
+
+			std::string m_sHost;
+			uint16_t m_nPort = 0;
+
 			// This is the thread safe queue of incoming messages from server
 			tsqueue<owned_message<T>> m_qMessagesIn;
 		};
